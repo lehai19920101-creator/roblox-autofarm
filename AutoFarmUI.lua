@@ -95,7 +95,7 @@ local CONFIG = {
 
     -- AUTO DÙNG SKILL (ability)
     AutoPickaxeSkill = true,   -- tự dùng skill của CÚP (pickaxe) ngay khi nạp đủ / hết cooldown
-    AutoRadarSkill = true,     -- tự dùng skill RADAR (Cybernetium Radar): cyberscan + cyberpulse (+ cave_skim khi săn hang)
+    AutoRadarSkill = false,    -- (KHÔNG DÙNG) radar là passive, tự đào khi trang bị - giữ key để tương thích config cũ
     SkillInterval = 1.5,       -- giãn cách thử kích hoạt skill (giây)
 
     -- AUTO TRANG BỊ (tự equip & giữ đồ)
@@ -130,13 +130,13 @@ end
 -- Luau giới hạn 200 local/hàm; chunk chính đã sát ngưỡng nên gom mọi helper vào AF (1 local).
 -- Game dùng: Remotes.ManualAbilities.ActivateAbility:InvokeServer(itemKey, abilityKey) -> trả truthy nếu fire thật
 local AF = {}
-function AF.fireAbility(itemKey, abilityKey)
+function AF.fireAbility(itemKey, abilityKey, extra)
     if not AF.ActivateAbility then
         local ma = RS.Remotes:FindFirstChild("ManualAbilities")
         AF.ActivateAbility = ma and ma:FindFirstChild("ActivateAbility")
     end
     if not (AF.ActivateAbility and itemKey and abilityKey) then return false end
-    local ok, res = pcall(function() return AF.ActivateAbility:InvokeServer(itemKey, abilityKey) end)
+    local ok, res = pcall(function() return AF.ActivateAbility:InvokeServer(itemKey, abilityKey, extra) end)
     return (ok and res) and true or false
 end
 
@@ -1004,31 +1004,42 @@ end
 
 ------------------------------------------------------------------ AUTO SKILL + EQUIP (dùng bảng AF)
 -- Tất cả lưu trong AF (1 local) để KHÔNG ngốn thêm local register của chunk chính.
-AF.RADAR_GEAR = "cybernetium_radar"
-AF.RADAR_ABILITIES = {"cyberscan", "cyberpulse"}   -- cyberscan: đào+đánh dấu; cyberpulse: track Exotic+ 30s
-function AF.gearEquipped(key)
-    local eq
-    pcall(function()
-        local r = ClientUtils and ClientUtils.getReplica and ClientUtils.getReplica()
-        eq = r and r.Data and r.Data.equippedGears and r.Data.equippedGears[key]
-    end)
-    return eq == true
-end
+-- MAP CHUẨN item -> abilityKey (lấy từ ManualAbilityClient của game). Đây là các skill "nạp đủ rồi bắn"
+-- mà bình thường người chơi bấm X (cúp) hoặc F (gear tay trái). Server tự chặn nếu chưa CHARGED (trả false).
+-- LƯU Ý: cybernetium_radar là Utility PASSIVE (abilities = {}) -> nó TỰ đào/đánh dấu khi trang bị, KHÔNG có skill để kích hoạt.
+AF.MANUAL_ABILITIES = {
+    trinity_claymore     = "trinity_lightbeam",
+    plasmatic_railcannon = "big_shot",
+    prism_of_chaos       = "chaotize",
+    murd_error           = "limit",
+    wishing_star         = "seeker",
+    erodimium_bomb       = "corrosion_smoke",
+    blazuine_molotov     = "molotov_toss",
+    accretium_fireball   = "fireball",
+    t1_terraformer       = "terraform",
+    shattering_heart     = "heart_fragment",
+}
 AF.lastSkill = 0
+function AF.fireManual(itemKey)
+    if not itemKey then return end
+    local ab = AF.MANUAL_ABILITIES[itemKey]
+    if ab then AF.fireAbility(itemKey, ab); return end
+    if itemKey == "guiding_light" then   -- đặc biệt: cần {progression, cast_direction}; bắn ở mức tối đa
+        local cam = workspace.CurrentCamera
+        AF.fireAbility("guiding_light", "starcharge", {
+            progression = 7,
+            cast_direction = (cam and cam.CFrame.LookVector) or Vector3.new(0, -1, 0),
+        })
+    end
+    -- vortaxe / crystallized_pickaxe: mở menu / đổi loại shard, KHÔNG phải skill nạp-bắn -> bỏ qua
+end
 function AF.autoSkillTick()
-    -- CÚP: thử mọi ability của pickaxe đang trang bị (passive -> server trả false, vô hại)
-    if CONFIG.AutoPickaxeSkill then
-        local pid = getPickaxeId()
-        local pdef = pid and GameInformation and GameInformation.pickaxes and GameInformation.pickaxes[pid]
-        if pdef and type(pdef.abilities) == "table" then
-            for ak,_ in pairs(pdef.abilities) do AF.fireAbility(pid, ak) end
-        end
-    end
-    -- RADAR: chỉ khi Cybernetium Radar đang trang bị
-    if CONFIG.AutoRadarSkill and AF.gearEquipped(AF.RADAR_GEAR) then
-        for _,ak in ipairs(AF.RADAR_ABILITIES) do AF.fireAbility(AF.RADAR_GEAR, ak) end
-        if CONFIG.CaveHunt then AF.fireAbility(AF.RADAR_GEAR, "cave_skim") end  -- đào sạch hang khi đang săn hang
-    end
+    if not CONFIG.AutoPickaxeSkill then return end
+    AF.fireManual(getPickaxeId())   -- skill của CÚP đang cầm (vd prism_of_chaos -> chaotize)
+    local lh; pcall(function()
+        lh = GameInformation and GameInformation.equippedGears and GameInformation.equippedGears.left_hand
+    end)
+    AF.fireManual(lh)               -- skill GEAR TAY TRÁI đang đeo (vd wishing_star -> seeker)
 end
 -- Equip qua Remotes.EquipItem:InvokeServer("Gear"/"Pickaxe", key, [stage]).
 function AF.getEquipItem()
@@ -1329,7 +1340,7 @@ local function start()
             local now = os.clock()
             if now - AF.lastSkill >= math.max(0.3, CONFIG.SkillInterval or 1.5) then
                 AF.lastSkill = now
-                if CONFIG.AutoPickaxeSkill or CONFIG.AutoRadarSkill then pcall(AF.autoSkillTick) end
+                if CONFIG.AutoPickaxeSkill then pcall(AF.autoSkillTick) end
                 if CONFIG.AutoEquip then pcall(AF.autoEquipTick) end
             end
             task.wait(0.25)
@@ -1621,10 +1632,9 @@ addSlider(pRare,"Bán kính tìm hang (block)","CaveSearchRadius",20,150,5,funct
 if not caveOK then label(row(pRare,22),"(bản game này không đọc được vùng hang)",11,COL.sub) end
 
 sectionLabel(pRare,"⚡ Tự dùng skill (ability)")
-addToggle(pRare,"📡 Tự dùng skill RADAR (Cybernetium Radar)","AutoRadarSkill")
-addToggle(pRare,"⛏ Tự dùng skill CÚP (pickaxe)","AutoPickaxeSkill")
+addToggle(pRare,"⛏ Tự dùng skill cúp + gear tay (tự bắn khi CHARGED)","AutoPickaxeSkill")
 addSlider(pRare,"Giãn cách dùng skill (s)","SkillInterval",0.5,10,0.5,function(v) return string.format("%.1fs",v) end)
-label(row(pRare,30),"Radar: cyberscan đào+đánh dấu, cyberpulse track Exotic+. Skill tự\nkích hoạt ngay khi nạp đủ (server tự chặn nếu chưa sẵn).",11,COL.sub).TextWrapped=true
+label(row(pRare,46),"Tự bắn skill nạp-đủ của cúp (prism_of_chaos, trinity_claymore,\nplasmatic_railcannon, murd_error, guiding_light...) và gear tay trái\n(wishing_star...). Radar TỰ đào khi trang bị — không có skill để bấm.",11,COL.sub).TextWrapped=true
 
 addToggle(pRare,"⛔ CHỈ theo bậc đã bật (bỏ qua variant/hang/tracker/craft)","StrictTier")
 sectionLabel(pRare,"Chọn riêng theo bậc")
