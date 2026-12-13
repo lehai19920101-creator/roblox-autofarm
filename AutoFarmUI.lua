@@ -1020,18 +1020,46 @@ AF.MANUAL_ABILITIES = {
     shattering_heart     = "heart_fragment",
 }
 AF.lastSkill = 0
+-- Trạng thái sạc đến từ sự kiện ManualAbilities.UpdateAbilityInformation (server đẩy về {item = info}).
+-- info thường có mined/required; trinity_claymore có freon/flaeon/poiseon; murd_error có potential/limit.
+AF.abilityInfo = {}
+AF.TRINITY_CAP = 12  -- GameConstants.trinityClaymoreAbilityTriggerCap
+pcall(function()
+    local gc = RS.Modules and RS.Modules.GameInformation and RS.Modules.GameInformation:FindFirstChild("GameConstants")
+    if gc then local ok,c = pcall(require, gc); if ok and type(c)=="table" and c.trinityClaymoreAbilityTriggerCap then AF.TRINITY_CAP = c.trinityClaymoreAbilityTriggerCap end end
+end)
+pcall(function()
+    local ma = RS.Remotes:FindFirstChild("ManualAbilities")
+    local upd = ma and ma:FindFirstChild("UpdateAbilityInformation")
+    if upd then
+        upd.OnClientEvent:Connect(function(tbl)
+            if type(tbl)=="table" then for item,info in pairs(tbl) do AF.abilityInfo[item]=info end end
+        end)
+    end
+end)
+-- true khi skill ĐÃ SẠC ĐẦY (dựa trên info mới nhất). Chưa có info -> coi như chưa đầy (đợi, không bắn).
+function AF.isCharged(item, info)
+    if type(info) ~= "table" then return false end
+    if item == "trinity_claymore" then
+        local cap = AF.TRINITY_CAP
+        return (info.freon or 0) >= cap and (info.flaeon or 0) >= cap and (info.poiseon or 0) >= cap
+    elseif item == "murd_error" then
+        return info.limit and info.potential and (info.potential / info.limit) >= 1
+    elseif item == "prism_of_chaos" then
+        if info.chaotize_active then return false end          -- đang kích hoạt -> chưa cần bắn lại
+        return info.required ~= nil and (info.mined or 0) >= info.required
+    else
+        return info.required ~= nil and (info.mined or 0) >= info.required  -- mined/required (wishing_star, plasmatic_railcannon, bomb...)
+    end
+end
 function AF.fireManual(itemKey)
     if not itemKey then return end
     local ab = AF.MANUAL_ABILITIES[itemKey]
-    if ab then AF.fireAbility(itemKey, ab); return end
-    if itemKey == "guiding_light" then   -- đặc biệt: cần {progression, cast_direction}; bắn ở mức tối đa
-        local cam = workspace.CurrentCamera
-        AF.fireAbility("guiding_light", "starcharge", {
-            progression = 7,
-            cast_direction = (cam and cam.CFrame.LookVector) or Vector3.new(0, -1, 0),
-        })
+    if not ab then return end                                   -- guiding_light/vortaxe/crystallized: bỏ qua (không có tín hiệu sạc đầy)
+    if not AF.isCharged(itemKey, AF.abilityInfo[itemKey]) then return end  -- CHƯA đầy -> đợi, KHÔNG spam
+    if AF.fireAbility(itemKey, ab) then
+        AF.abilityInfo[itemKey] = nil                           -- đã bắn xong -> xoá, đợi lần sạc mới
     end
-    -- vortaxe / crystallized_pickaxe: mở menu / đổi loại shard, KHÔNG phải skill nạp-bắn -> bỏ qua
 end
 function AF.autoSkillTick()
     if not CONFIG.AutoPickaxeSkill then return end
@@ -1634,7 +1662,7 @@ if not caveOK then label(row(pRare,22),"(bản game này không đọc được 
 sectionLabel(pRare,"⚡ Tự dùng skill (ability)")
 addToggle(pRare,"⛏ Tự dùng skill cúp + gear tay (tự bắn khi CHARGED)","AutoPickaxeSkill")
 addSlider(pRare,"Giãn cách dùng skill (s)","SkillInterval",0.5,10,0.5,function(v) return string.format("%.1fs",v) end)
-label(row(pRare,46),"Tự bắn skill nạp-đủ của cúp (prism_of_chaos, trinity_claymore,\nplasmatic_railcannon, murd_error, guiding_light...) và gear tay trái\n(wishing_star...). Radar TỰ đào khi trang bị — không có skill để bấm.",11,COL.sub).TextWrapped=true
+label(row(pRare,46),"CHỈ bắn khi skill đã SẠC ĐẦY (không spam): prism_of_chaos, trinity_\nclaymore, plasmatic_railcannon, murd_error... + gear tay trái (wishing_\nstar...). Radar TỰ đào khi trang bị — không có skill để bấm.",11,COL.sub).TextWrapped=true
 
 addToggle(pRare,"⛔ CHỈ theo bậc đã bật (bỏ qua variant/hang/tracker/craft)","StrictTier")
 sectionLabel(pRare,"Chọn riêng theo bậc")
